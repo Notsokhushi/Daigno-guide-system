@@ -243,13 +243,20 @@
     startSpeechRecognitionButton.addEventListener('click', startSpeechRecognition);
 
     function startSpeechRecognition() {
-        const recognition = new webkitSpeechRecognition(); // Use webkitSpeechRecognition for compatibility
-
-        recognition.lang = 'en-US'; // Set the language for recognition
+        const recognition = new webkitSpeechRecognition();
+        recognition.lang = 'en-US';
 
         recognition.onresult = function (event) {
             const result = event.results[0][0].transcript;
-            transcriptionDiv.textContent = result;
+            // clean and format: lowercase, replace spaces between words with underscore, separate symptoms by comma
+            const formatted = result.toLowerCase()
+                .replace(/\band\b/g, ',')
+                .replace(/[^a-z,\s]/g, '')
+                .split(',')
+                .map(s => s.trim().replace(/\s+/g, '_'))
+                .filter(s => s.length > 0)
+                .join(', ');
+            document.getElementById('symptoms').value = formatted;
         };
 
         recognition.onend = function () {

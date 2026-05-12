@@ -1,27 +1,31 @@
-from flask import Flask, request, render_template, jsonify  # Import jsonify
-import numpy as np
 import pandas as pd
+import numpy as np
 import pickle
 import difflib
+from flask import Flask, render_template, request
 
-
-# flask app
 app = Flask(__name__)
 
-
-
-# load databasedataset===================================
-sym_des = pd.read_csv("datasets/symtoms_df.csv")
+# Load datasets
+_des = pd.read_csv("datasets/symtoms_df.csv")
 precautions = pd.read_csv("datasets/precautions_df.csv")
 workout = pd.read_csv("datasets/workout_df.csv")
 description = pd.read_csv("datasets/description.csv")
 medications = pd.read_csv('datasets/medications.csv')
 diets = pd.read_csv("datasets/diets.csv")
 
-
 # load model===========================================
 svc = pickle.load(open('models/svc.pkl','rb'))
 
+# load training symptom columns for disease-symptom overlap check
+_train_df = pd.read_csv('datasets/Training.csv')
+_train_X = _train_df.drop('prognosis', axis=1)
+_train_y = _train_df['prognosis']
+# build dict: disease -> set of symptoms it uses
+_disease_symptoms = {
+    disease: set(_train_X.columns[_train_X[_train_y == disease].sum() > 0].tolist())
+    for disease in _train_y.unique()
+}
 
 #============================================================
 # custome and helping functions
@@ -54,42 +58,45 @@ diseases_list = {15: 'Fungal infection', 4: 'Allergy', 16: 'GERD', 9: 'Chronic c
 
 # Model Prediction function
 def get_predicted_value(patient_symptoms):
-    """Build input vector from patient_symptoms while tolerating minor spelling/format differences.
-    Returns a disease name string, or a message starting with 'Unknown' when no valid symptoms found.
-    """
-    input_vector = np.zeros(len(symptoms_dict))
+    input_vector = pd.DataFrame([np.zeros(len(_train_X.columns))], columns=list(_train_X.columns))
+    matched = set()
     unknown = []
-    keys = list(symptoms_dict.keys())
+    keys = list(_train_X.columns)
 
     for item in patient_symptoms:
-        # normalize input (lowercase, replace spaces/hyphens with underscores, strip punctuation)
         item_norm = item.strip().lower().replace(' ', '_').replace('-', '_').replace('.', '')
-
-        if item_norm in symptoms_dict:
-            idx = symptoms_dict[item_norm]
-            input_vector[idx] = 1
-            continue
-
-        # try to find a close match for minor misspellings
-        match = difflib.get_close_matches(item_norm, keys, n=1, cutoff=0.78)
-        if match:
-            input_vector[symptoms_dict[match[0]]] = 1
+        if item_norm in input_vector.columns:
+            input_vector.at[0, item_norm] = 1
+            matched.add(item_norm)
         else:
-            unknown.append(item)
+            close = difflib.get_close_matches(item_norm, keys, n=1, cutoff=0.78)
+            if close:
+                input_vector.at[0, close[0]] = 1
+                matched.add(close[0])
+            else:
+                unknown.append(item)
 
-    # If no valid symptoms were found, return a user-friendly message
-    if input_vector.sum() == 0:
+    if not matched:
         unknown_str = ', '.join(unknown) if unknown else 'no symptoms'
         return f"Unknown - no valid symptoms found: {unknown_str}"
 
-    pred_index = svc.predict([input_vector])[0]
-    return diseases_list.get(pred_index, f"Unknown disease index: {pred_index}")
+    predicted = svc.predict(input_vector)[0]
 
+    # find the best matching disease by absolute overlap count (most matched symptoms wins)
+    best = max(_disease_symptoms.keys(), key=lambda d: len(matched & _disease_symptoms[d]))
+    best_count = len(matched & _disease_symptoms[best])
+    pred_count = len(matched & _disease_symptoms.get(predicted, set()))
 
+    # override SVC if another disease matches more of the user's symptoms
+    if best_count > pred_count:
+        predicted = best
 
+    if best_count == 0:
+        return f"Unknown - symptoms don't match any known disease pattern"
+
+    return predicted
 
 # creating routes========================================
-
 
 @app.route("/")
 def index():
@@ -100,14 +107,11 @@ def index():
 def home():
     if request.method == 'POST':
         symptoms = request.form.get('symptoms')
-        # mysysms = request.form.get('mysysms')
-        # print(mysysms)
         print(symptoms)
         if symptoms =="Symptoms":
             message = "Please either write symptoms or you have written misspelled symptoms"
             return render_template('index.html', message=message)
         else:
-
             # Split the user's input into a list of symptoms (assuming they are comma-separated)
             user_symptoms = [s.strip() for s in symptoms.split(',')]
             # Remove any extra characters, if any
@@ -130,12 +134,11 @@ def home():
 
     return render_template('index.html')
 
-
-
 # about view funtion and path
 @app.route('/about')
 def about():
     return render_template("about.html")
+
 # contact view funtion and path
 @app.route('/contact')
 def contact():
@@ -146,12 +149,10 @@ def contact():
 def developer():
     return render_template("developer.html")
 
-# about view funtion and path
+# blog view funtion and path
 @app.route('/blog')
 def blog():
     return render_template("blog.html")
 
-
 if __name__ == '__main__':
-
     app.run(debug=True)
